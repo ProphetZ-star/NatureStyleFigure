@@ -1,0 +1,4 @@
+# generated while plotting
+_work/
+__pycache__/
+*.pyc

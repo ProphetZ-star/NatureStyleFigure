@@ -1,0 +1,37 @@
+{
+  "initial_origin_pids": [],
+  "pids": [
+    11632,
+    28572
+  ],
+  "isolation_markers": [
+    1.0,
+    2.0
+  ],
+  "boot_seconds": 36.373,
+  "warmup": {
+    "seconds": 3.371,
+    "count": 2,
+    "ok": 2,
+    "retry": 0
+  },
+  "serial": {
+    "seconds": 43.811,
+    "count": 8,
+    "ok": 8,
+    "retry": 0
+  },
+  "parallel": {
+    "seconds": 27.206,
+    "count": 8,
+    "ok": 8,
+    "retry": 0
+  },
+  "speedup": 1.61,
+  "figures": {
+    "seconds": 527.124,
+    "count": 190,
+    "ok": 190,
+    "retry": 0
+  }
+}
