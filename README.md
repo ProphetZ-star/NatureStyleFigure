@@ -6,11 +6,12 @@
 - `origin_worker.py` —— `plot_batch.py` 用来启动独立 Origin 实例的 MCP 入口。
 - `benchmarks/` —— 本机测试的计时和图件一致性记录。
 - `setup_env.py` —— 用并排的精简 MCP 副本时，在新电脑上一键安装（见下）。
+- `plot_trial.py` —— **回归测试**：从 `SimData` 每类固定抽 3 个文件（共 54 张）批量画一遍，改了预设或公共样式后用它检查有没有改坏别的图。`python plot_trial.py` 画全部，`python plot_trial.py weibull ta` 只画几类，可加 `--workers 2`；输出在 `_trial/`（不进 git，可随时删）。
 - `demo_figures.py` —— 用 `SimData` 的模拟数据画五张示例图，覆盖全部 17 个预设。
 - `REFERENCES.md` —— 每种预设对应的 *Nature* 正刊参考图（文章、图号、图注要点）。
 - `examples/` —— 示例图输出（PNG 600 dpi、PDF、.opju）。
 - `palettes/` —— 发散色标 `BlueWhiteRed.PAL`（ColorBrewer RdBu）和 `Viridis.PAL`。
-- `_work/` —— 运行时生成的中间 CSV（拟合区间、色标、参考线等），可随时删除。
+- `_work/`、`_trial/` —— 运行时生成的中间 CSV 和回归测试输出，不进 git，可随时删除。
 
 ## 运行环境
 
