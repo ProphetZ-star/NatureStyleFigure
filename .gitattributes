@@ -1,0 +1,10 @@
+# keep the LF line endings both AI tools write; never touch binary outputs
+*.py   text eol=lf
+*.md   text eol=lf
+*.json text eol=lf
+*.PAL  text eol=lf
+.gitignore     text eol=lf
+.gitattributes text eol=lf
+*.opju binary
+*.png  binary
+*.pdf  binary
