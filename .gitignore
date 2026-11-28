@@ -3,3 +3,6 @@ _work/
 __pycache__/
 *.pyc
 _trial/
+
+# Origin projects embed absolute local paths; keep them out of the public repo
+*.opju
