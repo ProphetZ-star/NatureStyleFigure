@@ -55,7 +55,12 @@ MCP 服务按以下顺序查找：`ORIGINLAB_MCP_EXE`、当前 Python 所在目�
 
 ## 作图后交还 Origin 控制权
 
-用 `run(...)`、`plot_batch.py` 或 `demo_figures.py` 作图时，每批结束会自动调用 `release_origin`，中途报错也会尝试释放。通过 MCP 客户端直接作图时，把 `release_origin` 作为本批最后一次 Origin 工具调用。释放后 Origin 窗口保持打开，可以手动操作或关闭；下次作图时 MCP 会重新连接。
+- **脚本作图**：用 `run(...)`、`plot_batch.py` 或 `demo_figures.py` 作图时，每批结束会自动调用 `release_origin`，中途报错也会尝试释放。
+- **直接调用 Origin MCP 作图时**（例如由 AI 助手逐步调用工具）：
+  - 先完成本批所需的保存、导出和结果检查，再调用 `release_origin`，并把它作为本批最后一次 Origin 工具调用；
+  - 如果中途失败且本批不再继续，也要尝试释放；
+  - 释放失败时，在回复中说明。
+- 释放后保留 Origin 窗口，供用户操作或关闭；下次作图时 MCP 会重新连接。
 
 ## 运行示例
 
