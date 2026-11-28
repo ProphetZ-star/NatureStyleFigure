@@ -4,7 +4,6 @@
 - `nature_style.py` —— 通用的 `Figure`（版式、边框、刻度、字体、面板字母、导出）和 17 个绘图预设，通过 originlab-mcp 驱动 Origin。生成绘图指令只用 Python 标准库，运行时需要 Python 的 `mcp` 客户端包。
 - `plot_batch.py` —— **批量画图命令**。每个 Origin 实例整批复用一个 MCP 会话，支持 `--workers` 独立并行、失败重试和 `batch_log.csv`。
 - `origin_worker.py` —— `plot_batch.py` 用来启动独立 Origin 实例的 MCP 入口。
-- `benchmarks/` —— 本机测试的计时和图件一致性记录。
 - `setup_env.py` —— 用并排的精简 MCP 副本时，在新电脑上一键安装（见下）。
 - `plot_trial.py` —— **回归测试**：从 `SimData` 每类固定抽 3 个文件（共 54 张）批量画一遍，改了预设或公共样式后用它检查有没有改坏别的图。`python plot_trial.py` 画全部，`python plot_trial.py weibull ta` 只画几类，可加 `--workers 2`；输出在 `_trial/`（不进 git，可随时删）。
 - `demo_figures.py` —— 用 `SimData` 的模拟数据画五张示例图，覆盖全部 17 个预设。
@@ -100,9 +99,9 @@ python plot_batch.py --jobs jobs.csv --out results --workers 3
 
 ### Origin 多实例并行与 MCP 提速
 
-在本机 Windows + OriginPro 2021 上，使用同一批 8 张图比较单实例顺序执行和双实例并行。两种方式都完成导入、绘图、导出、保存和图层检查。预热后的耗时从 **43.8 秒降到 27.2 秒**，吞吐达到 **1.61 倍**，两轮的 PNG 逐像素一致。正式双实例批次共绘制 **190 张**，用时约 **8.8 分钟**，绘图调用无失败或自动重试。[双实例计时记录](benchmarks/dual_instance_trial.json)
+在本机 Windows + OriginPro 2021 上，使用同一批 8 张图比较单实例顺序执行和双实例并行。两种方式都完成导入、绘图、导出、保存和图层检查。预热后的耗时从 **43.8 秒降到 27.2 秒**，吞吐达到 **1.61 倍**，两轮的 PNG 逐像素一致。正式双实例批次共绘制 **190 张**，用时约 **8.8 分钟**，绘图调用无失败或自动重试。
 
-后续用同一批 12 张图比较 2、3、4 个实例和两种 MCP 请求方式。各轮均在预热后计时，导出的 12 张 PNG 和图层结构均一致。新增一个 Origin 实例约花 18–20 秒。[12 张图的对照记录](benchmarks/instance_scaling_trial.json)
+后续用同一批 12 张图比较 2、3、4 个实例和两种 MCP 请求方式。各轮均在预热后计时，导出的 12 张 PNG 和图层结构均一致。新增一个 Origin 实例约花 18–20 秒。
 
 | Origin 实例数 | MCP 请求方式 | 外部请求数 | 耗时 |
 |---|---|---:|---:|
