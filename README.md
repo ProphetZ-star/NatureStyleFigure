@@ -9,7 +9,7 @@
 - `plot_trial.py` —— **回归测试**：从 `SimData` 每类固定抽 3 个文件（共 54 张）批量画一遍，改了预设或公共样式后用它检查有没有改坏别的图。`python plot_trial.py` 画全部，`python plot_trial.py weibull ta` 只画几类，可加 `--workers 2`；输出在 `_trial/`（不进 git，可随时删）。
 - `demo_figures.py` —— 用 `SimData` 的模拟数据画五张示例图，覆盖全部 17 个预设。
 - `REFERENCES.md` —— 每种预设对应的 *Nature* 正刊参考图（文章、图号、图注要点）。
-- `examples/` —— 示例图输出（PNG 600 dpi、PDF）。生成的 .opju 工程含本机绝对路径，不放进仓库，运行 `demo_figures.py` 会在本地重新生成。
+- `examples/` —— 示例图输出（PNG 600 dpi、PDF、.opju），不放进仓库；运行 `demo_figures.py` 会在本地生成。
 - `palettes/` —— 发散色标 `BlueWhiteRed.PAL`（ColorBrewer RdBu）和 `Viridis.PAL`。
 - `_work/`、`_trial/` —— 运行时生成的中间 CSV 和回归测试输出，不进 git，可随时删除。
 

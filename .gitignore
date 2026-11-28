@@ -6,3 +6,6 @@ _trial/
 
 # Origin projects embed absolute local paths; keep them out of the public repo
 *.opju
+
+# example figures are regenerated locally by demo_figures.py
+examples/
