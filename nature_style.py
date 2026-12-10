@@ -98,6 +98,8 @@ SPEC = {
     "colorbar_mm": 2.0, "colorbar_gap_mm": 1.5, "colorbar_room_mm": 12.0,   # 2D maps
     "map_extra_left_mm": 2.0,       # 4-digit log delay labels need more room than "-4"
     "key_line_mm": 3.0,             # line height of stacked text keys
+    "tick_label_top_mm": 0.4,       # axis to the top of a plain x tick label a preset draws (level with Origin's)
+    "xtitle_top_mm": 4.4,           # axis to the top of an x title a preset draws (where Origin puts its own)
     "tint": 0.5,                    # fit line over points of the same colour: colour mixed 50 % with white
 }
 # ordered series (delays, temperatures, ...): plasma-like, dark -> light
@@ -105,6 +107,7 @@ SEQ_ANCHORS = ["#0D0887", "#5B02A3", "#9A179B", "#CB4678", "#EB7852", "#E6A100"]
 # categories: Okabe-Ito (colour-blind safe)
 CAT = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#000000"]
 DIVERGING_PAL = HERE / "palettes" / "BlueWhiteRed.PAL"
+SEQUENTIAL_PAL = HERE / "palettes" / "Viridis.PAL"       # non-negative maps (PL intensity), 0 -> max
 FIT_COLOR = "#303030"           # fit and guide lines drawn over data: dark grey
 TEXT_H_MM = SPEC["font_pt"] * 0.3528 * 1.15     # height of one line of text
 
@@ -213,15 +216,59 @@ def scaled_axis(ay: "Axis") -> "Axis":
     return Axis(ay.lo / f, ay.hi / f, ay.log)
 
 
+def unit_open(title: str) -> int | None:
+    """Index of the '(' that opens the unit in brackets at the end of an Origin title, matched past escape
+    brackets such as \\+( ) and \\g( ): 'PL intensity (counts s\\+(-1))' -> the '(' before 'counts'.
+    None when the title does not end in a unit in brackets (e.g. it ends in \\i(A))."""
+    if not title.endswith(")"):
+        return None
+    depth = 0
+    for i in range(len(title) - 1, -1, -1):
+        if title[i] == ")":
+            depth += 1
+        elif title[i] == "(":
+            depth -= 1
+            if depth == 0:
+                return None if i >= 2 and title[i - 2] == "\\" else i
+    return None
+
+
 def pow10_title(title: str, f: float) -> str:
-    """'PL intensity (counts)' -> 'PL intensity (10^4 counts)' for an axis whose labels are divided by f = 10^4."""
+    """'PL intensity (counts)' -> 'PL intensity (10^4 counts)' for an axis whose labels are divided by f = 10^4;
+    the 10^n goes first inside the unit brackets, also when the unit has its own superscript (counts s^-1)."""
     if f == 1.0 or not title:
         return title
     tag = f"10\\+({round(math.log10(f))})"
-    if title.endswith(")") and "(" in title:
-        head, unit = title.rsplit("(", 1)
-        return f"{head}({tag} {unit}"
+    i = unit_open(title)
+    if i is not None:
+        return f"{title[:i + 1]}{tag} {title[i + 1:]}"
     return f"{title} ({tag})"
+
+
+def short_log_ticks(lo: float, hi: float, width_mm: float, skip_lo: str | None = None) -> list[float] | None:
+    """Labelled ticks for a log axis too short for decade labels alone (fewer than two decades inside it):
+    1, 2, 5 x 10^n, with 3 added when that leaves only one, neighbouring labels at least 1 mm apart.
+    `skip_lo`: a label already drawn at `lo` (the split point of a lin-log axis), kept clear of. None when the
+    decades are enough (or nothing fits) and Origin's own labels stay."""
+    d0, d1 = math.ceil(math.log10(lo) - 1e-9), math.floor(math.log10(hi) + 1e-9)
+    if d1 - d0 + 1 >= 2:
+        return None
+    ax = Axis(lo, hi, log=True)
+
+    def fits(vals):
+        marks = ([(0.0, text_width_mm(skip_lo))] if skip_lo else []) + \
+                [(ax.frac(v) * width_mm, text_width_mm(f"{v:g}")) for v in vals]
+        return all(b[0] - a[0] >= (a[1] + b[1]) / 2 + 1.0 for a, b in zip(marks, marks[1:]))
+
+    best = None
+    for mults in ((1, 2, 5), (1, 2, 3, 5), (1,)):
+        vals = [m * 10.0 ** d for d in range(d0 - 1, d1 + 1) for m in mults
+                if lo * 1.0001 < m * 10.0 ** d <= hi * 1.0001]
+        if vals and fits(vals):
+            if len(vals) >= 2 or mults == (1,):
+                return vals
+            best = best or vals
+    return best
 
 
 def expdec2_init(t: list[float], y: list[float]) -> dict:
@@ -796,71 +843,113 @@ class Figure:
                 self._line_style(g, k, c)
         ys = [v for c in data[1:] for v in c]
         ylo, yhi, ystep = nice_range(min(ys), max(ys))
+        nonneg = min(ys) >= -0.02 * max(ys)          # e.g. Kerr-gated PL counts: start at 0, no zero line
+        if nonneg:
+            ylo = 0.0
         ay = Axis(ylo, yhi)
         axl, axr = Axis(t_lo, split), Axis(split, log_hi(max(data[0])), log=True)
         self._axes(gl, axl, ay, 1.0, ystep, "", ytitle)
         self._axes(gr, axr, ay, None, ystep, None, "")
-        self._zero_line(gl, axl)
-        self._zero_line(gr, axr)
+        if not nonneg:
+            self._zero_line(gl, axl)
+            self._zero_line(gr, axr)
         right_mm = (axes_mm[0], axes_mm[1], axes_mm[2] * (1 - left_frac), axes_mm[3])
+        # a short log segment (e.g. 2-20 ps): Origin would label every integer; label 1, 2, 5 x 10^n instead
+        ticks = short_log_ticks(axr.lo, axr.hi, right_mm[2], skip_lo=f"{split:g}")
+        if ticks:
+            # Origin would pull its x title up onto the hidden labels: the title is drawn here, centred on
+            # the whole axis, where Origin puts it otherwise
+            self._log_tick_labels(gr, axr, ay, right_mm, ticks)
+            fx = (0.5 - left_frac) / (1 - left_frac) - 0.5 * text_width_mm(xtitle) / right_mm[2]
+            self._label(gr, xtitle, axr.at(fx), ay.at(-SPEC["xtitle_top_mm"] / right_mm[3]))
         late = [i for i, t in enumerate(data[0]) if t >= split]
-        self._occupy(gr, axr, ay, right_mm, [([axr.lo, axr.hi], [0, 0])], "guide")
+        if not nonneg:
+            self._occupy(gr, axr, ay, right_mm, [([axr.lo, axr.hi], [0, 0])], "guide")
         self._key(gr, axr, ay, right_mm, [(f"{h}", c) for h, c in zip(header[1:], colors)], key_corner,
                   points=[([data[0][i] for i in late], [col[i] for i in late]) for col in data[1:]])
         self.panels.append(Panel("split", [gl, gr], cell, {"left_frac": left_frac, "xtitle": xtitle,
-                                                               "split": split, "ay": ay}))
+                                                               "split": split, "ay": ay,
+                                                               "right_x_labels": not ticks}))
 
     @_preset
     def ta_map(self, file: Path, zlim=None, levels=40, xtitle="Wavelength (nm)", ytitle="Time delay (ps)",
-               t_min=0.1, ztitle=r"\g(D)\i(A) (mOD)"):
-        """2D transient-absorption map: XYZ contour (handles non-uniform delays), log delay axis,
-        symmetric blue-white-red colour scale, no contour lines, colour bar on the right."""
+               t_min=0.1, ztitle=r"\g(D)\i(A) (mOD)", scale="auto"):
+        """2D transient-absorption / time-resolved PL map: XYZ contour (handles non-uniform delays), log delay
+        axis, no contour lines, colour bar on the right. scale: "diverging" (blue-white-red, symmetric about 0),
+        "sequential" (viridis from 0 to the maximum; negative noise gets the lowest colour) or "auto"
+        (sequential when the shown data has no real negative part: min >= -2 % of max)."""
         cell = self._cell()
         g = self._new_graph_name()
         header, data = read_csv(Path(file))
         shown = [i for i, t in enumerate(data[0]) if t >= t_min]       # the coherent artefact near 0 is not shown
-        zmax = zlim or max(abs(c[i]) for c in data[1:] for i in shown)
-        # symmetric and nothing clipped (no white specks), but rounded up as little as possible:
-        # the tightest of the nice limits for 4-6 ticks (6.07 -> 7.5 rather than 10)
-        zmax, step = min((math.ceil(zmax / st) * st, -st) for st in {nice_step(2 * zmax, n) for n in (4, 5, 6)})
+        zs = [c[i] for c in data[1:] for i in shown]
+        if scale == "auto":
+            scale = "sequential" if min(zs) >= -0.02 * max(zs) else "diverging"
+        seq = scale == "sequential"
+        zmax = zlim or (max(zs) if seq else max(abs(v) for v in zs))
+        # nothing clipped (no white specks), but rounded up as little as possible: the tightest of the nice
+        # limits for 4-6 ticks (6.07 -> +-7.5 rather than +-10; 32234 -> 0-40000)
+        zmax, step = min((math.ceil(zmax / st) * st, -st)
+                         for st in {nice_step(zmax if seq else 2 * zmax, n) for n in (4, 5, 6)})
         step = -step
+        zlo, pal = (0.0, SEQUENTIAL_PAL) if seq else (-zmax, DIVERGING_PAL)
+        cmap = (f'layer.cmap.zmin={zlo}; layer.cmap.zmax={zmax}; layer.cmap.numMajorLevels=1; '
+                f'layer.cmap.numMinorLevels={levels}; layer.cmap.SetLevels(); layer.cmap.load("{pal}"); '
+                f'layer.cmap.stretchPal=1; layer.cmap.updateScale(); Spectrum1.show=0;')
         b = self._import(Path(file))
         xyz = f"XYZ{self._book}"
+        floor = zlo + 0.001 * (zmax - zlo)      # inside the lowest level: noise below 0 gets the lowest colour
         self.calls += [
             lt(f'newbook; win -r %H {xyz}; page.longname$="{display_name(Path(file).stem)} XYZ"; wks.ncols=3;', 30),
-            lt(f"w2xyz iw:=[{b}]1! format:=xcol xlabel:=param param:=L ycol:=1 oz:=[{xyz}]1!(1,2,3);", 40),
-            lt(f"win -a {xyz}; wks.col1.type=4; wks.col2.type=1; wks.col3.type=6; "
-               f"plotxyz iz:=[{xyz}]1!3 plot:=243 ogl:=<new template:=contour>; win -r %H {g}; "
+            lt(f"w2xyz iw:=[{b}]1! format:=xcol xlabel:=param param:=L ycol:=1 oz:=[{xyz}]1!(1,2,3);", 40)]
+        zc = 3
+        if seq:     # plot a copy of Z raised to the lowest level, max(z, floor); the data stay as measured
+            zc = 4
+            self.calls.append(lt(f"win -a {xyz}; wks.ncols=4; col(4)=(col(3)+{floor}+abs(col(3)-{floor}))/2; "
+                                 f'wks.col4.lname$="Z (colour, >= 0)"; wks.col3.type=2;', 30))   # 2: disregard
+        self.calls += [
+            lt(f"win -a {xyz}; wks.col1.type=4; wks.col2.type=1; wks.col{zc}.type=6; "
+               f"plotxyz iz:=[{xyz}]1!{zc} plot:=243 ogl:=<new template:=contour>; win -r %H {g}; "
                "page.speedmode=0; layer.maxpts=0;", 40),
-            lt(f'win -a {g}; layer.cmap.zmin={-zmax}; layer.cmap.zmax={zmax}; layer.cmap.numMajorLevels=1; '
-               f'layer.cmap.numMinorLevels={levels}; layer.cmap.SetLevels(); layer.cmap.load("{DIVERGING_PAL}"); '
-               f'layer.cmap.stretchPal=1; layer.cmap.updateScale(); Spectrum1.show=0;', 30),
+            lt(f"win -a {g}; " + cmap, 30),
         ]
         self._no_legend(g)
         # colour bar = a thin contour layer of z = y, same palette and levels, scale on its right axis
         gc = g + "C"
         n = 101
+        # 0.999 about the middle: the end rows must sit inside [zlo, zmax] or they get the "below"/"above" colour
+        zbar = [(zlo + zmax) / 2 + 0.999 * (zmax - zlo) * (i / (n - 1) - 0.5) for i in range(n)]
         bar = write_csv(self.work_dir / f"{self.name}_colorbar.csv", ["x", "z", "zz"],
-                        [[0.0] * n + [1.0] * n,
-                         # 0.999: the end rows must sit inside [-zmax, zmax] or they get the "below" colour
-                         [0.999 * (-zmax + 2 * zmax * i / (n - 1)) for i in range(n)] * 2,
-                         [0.999 * (-zmax + 2 * zmax * i / (n - 1)) for i in range(n)] * 2])
+                        [[0.0] * n + [1.0] * n, zbar * 2, zbar * 2])
         cb = self._import(bar)
         self.calls += [
             lt(f"win -a {cb}; wks.col1.type=4; wks.col2.type=1; wks.col3.type=6; "
                f"plotxyz iz:=[{cb}]1!3 plot:=243 ogl:=<new template:=contour>; win -r %H {gc}; "
                "page.speedmode=0; layer.maxpts=0;", 40),
-            lt(f'win -a {gc}; layer.cmap.zmin={-zmax}; layer.cmap.zmax={zmax}; layer.cmap.numMajorLevels=1; '
-               f'layer.cmap.numMinorLevels={levels}; layer.cmap.SetLevels(); layer.cmap.load("{DIVERGING_PAL}"); '
-               f'layer.cmap.stretchPal=1; layer.cmap.updateScale(); Spectrum1.show=0;', 30),
+            lt(f"win -a {gc}; " + cmap, 30),
         ]
         self._no_legend(gc)
-        self._axes(gc, Axis(0, 1), Axis(-zmax, zmax), None, step, "", "", layer=0)
+        az = Axis(zlo, zmax)
+        self._axes(gc, Axis(0, 1), az, None, step, "", "", layer=0)
+        # colour-bar labels follow the 10^n rule (0-40000 -> 0-4, 10^4 into the title); the right-hand room is
+        # sized to the labels and the title, which breaks before its unit when longer than the frame is high
+        f = axis_scale(az)
+        title = pow10_title(ztitle, f)
+        dec = max(0, -math.floor(math.log10(step / f) + 1e-9))
+        lab_w = max(text_width_mm(f"{v / f:.{dec}f}") for v in (zlo, zmax))
+        i = unit_open(title)
+        if text_width_mm(title) > self._axes_mm(cell)[3] + 5.0 and i:
+            title = title[:i].rstrip() + "%(CRLF)" + title[i:]
+        lines = title.count("%(CRLF)") + 1
+        right = max(SPEC["colorbar_room_mm"] - SPEC["colorbar_gap_mm"] - SPEC["colorbar_mm"]
+                    + SPEC["margin"]["right"], 1.0 + lab_w + 1.4 + lines * TEXT_H_MM + 0.5)
         wl = [float(h) for h in header[1:]]
         ax = Axis(min(wl), max(wl))
         ay = Axis(t_min, log_hi(max(data[0])), log=True)
         self._axes(g, ax, ay, nice_step(ax.hi - ax.lo, 4), None, xtitle, ytitle)
-        self.panels.append(Panel("map", [g, gc], cell, {"zmax": zmax, "ztitle": ztitle}))
+        self.panels.append(Panel("map", [g, gc], cell, {
+            "zmax": zmax, "ztitle": title, "zscale": f,
+            "colorbar_room": SPEC["colorbar_gap_mm"] + SPEC["colorbar_mm"] + right - SPEC["margin"]["right"]}))
 
     @_preset
     def component_spectra(self, file: Path, prefix=r"\g(t) = ", xtitle="Wavelength (nm)",
@@ -888,20 +977,27 @@ class Figure:
         self.panels.append(Panel("normal", [g], cell))
 
     @_preset
-    def decay_residuals(self, file: Path, func="ExpDec2", tail_from_peak_ns=0.3, t_max=None,
-                        xtitle="Time (ns)", ytitle="Counts"):
-        """TCSPC / Kerr decay on a log count axis with IRF, tail fit, and weighted residuals below."""
+    def decay_residuals(self, file: Path, func="ExpDec2", tail_from_peak=0.3, t_max=None,
+                        xtitle=None, ytitle="Counts", time_unit="ns", tail_from_peak_ns=None):
+        """TCSPC / Kerr decay on a log count axis with IRF, tail fit, and weighted residuals below.
+        Times are in `time_unit` (ns for TCSPC, ps for Kerr-gated data): the x title (default "Time (<unit>)"),
+        the tau labels and `tail_from_peak` (fit start after the peak) all use it. `tail_from_peak_ns` is the
+        old name of `tail_from_peak`."""
         cell = self._cell()
         gm, gr = self._new_graph_name() + "M", self._new_graph_name() + "R"
         header, data = read_csv(Path(file))
         t, y, irf = data[0], data[1], data[2]
+        xtitle = xtitle or f"Time ({time_unit})"
+        if tail_from_peak_ns is not None:
+            tail_from_peak = tail_from_peak_ns
         ipk = max(range(len(y)), key=lambda i: y[i])
-        t0 = t[ipk] + tail_from_peak_ns
+        t0 = t[ipk] + tail_from_peak
         t_max = t_max or t[-1]
         sel = [i for i, v in enumerate(t) if t0 <= v <= t_max]
-        tail = write_csv(self.work_dir / f"{self.name}_{Path(file).stem}_tail.csv", ["Time (ns)", "Counts"],
+        tcol = f"Time ({time_unit})"
+        tail = write_csv(self.work_dir / f"{self.name}_{Path(file).stem}_tail.csv", [tcol, "Counts"],
                          [[t[i] - t[ipk] for i in sel], [y[i] for i in sel]])
-        shifted = write_csv(self.work_dir / f"{self.name}_{Path(file).stem}_shifted.csv", ["Time (ns)", "Decay", "IRF"],
+        shifted = write_csv(self.work_dir / f"{self.name}_{Path(file).stem}_shifted.csv", [tcol, "Decay", "IRF"],
                             [[v - t[ipk] for v in t], y, [max(v, 0.5) for v in irf]])
         b = self._import(shifted)
         fb = self._import(tail)
@@ -910,7 +1006,8 @@ class Figure:
         self._no_legend(gm)
         self._line_style(gm, 0, "#9E9E9E", width=0.75)
         self._symbol_style(gm, b, 2, CAT[0], size=1.6)
-        ax = Axis(-2, nice_range(0, t_max - t[ipk], pad=0)[1])
+        span = nice_range(0, t_max - t[ipk], pad=0)[1]
+        ax = Axis(-nice_step(span, 25), span)          # a little before the peak: -2 ns on a 50 ns axis
         ay = Axis(1, log_hi(max(y) * 1.5), log=True)
         chars = tick_label_chars(ay)
         axes_mm = self._axes_mm(cell, ylab_chars=chars)
@@ -927,7 +1024,7 @@ class Figure:
             expr = subst("y0+A1*exp(-x/t1)+A2*exp(-x/t2)" if func == "ExpDec2" else "y0+A1*exp(-x/t1)",
                          params, "rt")
             taus = sorted(v for k, v in params.items() if k.startswith("t"))
-            texts = [f"\\g(t)\\-({i + 1}) = {tau:.2f} ns" for i, tau in enumerate(taus)]
+            texts = [f"\\g(t)\\-({i + 1}) = {tau:.2f} {time_unit}" for i, tau in enumerate(taus)]
             notes = [self._label_call(gm, tx, x, y_)
                      for tx, (x, y_) in zip(texts, self._key_positions(gm, ax, ay, main_mm, texts, "upper right"))]
             return notes + [
@@ -938,7 +1035,8 @@ class Figure:
                 lt(f"win -t p origin {gr}; plotxy iy:=[{rbook}]1!(1,2) plot:=200 ogl:=[{gr}]1!;", 40),
             ]
         self._fit(gm, fb, 1, 2, func,
-                  {"A1": max(y) / 2, "t1": 1.0, "A2": max(y) / 4, "t2": 5.0} if func == "ExpDec2" else None,
+                  # starting lifetimes scale with the axis: 1 and 5 ns on a 50 ns axis, as before
+                  {"A1": max(y) / 2, "t1": span / 50, "A2": max(y) / 4, "t2": span / 10} if func == "ExpDec2" else None,
                   None, t0 - t[ipk], t_max - t[ipk], False, on_result=residuals)
         self._line_style(gm, 2, CAT[1], width=SPEC["fit_pt"])
         self.calls += [
@@ -1252,6 +1350,28 @@ class Figure:
                 call["post"] = post
             self.calls.append(call)
         return widest
+
+    def _log_tick_labels(self, graph, ax: "Axis", ay: "Axis", axes_mm, values, layer: int = 0):
+        """Ticks and plain labels for a short log x axis (see short_log_ticks). Origin cannot be held to decade
+        ticks on such an axis (it ticks every integer), so its x ticks and labels are switched off in
+        _style_page (panel extra right_x_labels=False) and all are drawn here: major ticks at the labelled
+        values, half-length minor ticks at the other k x 10^n (k = 1..9) inside the axis."""
+        major = SPEC["tick_pt"] * 0.3528
+        d0, d1 = math.floor(math.log10(ax.lo)), math.floor(math.log10(ax.hi))
+        minor = [k * 10.0 ** d for d in range(d0, d1 + 1) for k in range(1, 10)
+                 if ax.lo * 1.0001 < k * 10.0 ** d < ax.hi * 0.9999]
+        for j, v in enumerate(sorted(set(values) | set(minor))):
+            big = any(abs(v / m - 1) < 1e-6 for m in values)
+            y1 = ay.at((major if big else major / 2) / axes_mm[3])
+            self.calls.append(lt(f"win -a {graph}; layer -s {layer + 1}; draw -n tk{j} -l {{{v},{ay.lo},{v},{y1}}}; "
+                                 f"tk{j}.color=color(0,0,0); tk{j}.linewidth={SPEC['axis_pt']};", 30))
+        for v in values:
+            text = f"{v:g}"
+            self._label(graph, text, ax.at(ax.frac(v) - 0.5 * text_width_mm(text) / axes_mm[2]),
+                        ay.at(-SPEC["tick_label_top_mm"] / axes_mm[3]), layer=layer)
+        if ax.frac(values[-1]) > 0.95:          # last label at the right end: room for its overhang
+            self._overhang[graph] = max(self._overhang.get(graph, 0.0),
+                                        text_width_mm(f"{values[-1]:g}") / 2 + 0.4)
 
     def _auto_pow10(self, graph, which: str, ax: "Axis", ay: "Axis", axes_mm, title, layer: int = 0) -> bool:
         """On a log axis whose decade labels would be long (10000, 0.001), draw 10^n labels instead (and the
@@ -1761,7 +1881,8 @@ class Figure:
             ax = self._axes_mm(p.cell, right_wide=True, ylab_chars=p.extra.get("ylab_chars", 2))
         elif p.kind == "map":
             x, y, w, h = self._axes_mm(p.cell)
-            x, w = x + SPEC["map_extra_left_mm"], w - SPEC["map_extra_left_mm"] - SPEC["colorbar_room_mm"]
+            room = p.extra.get("colorbar_room", SPEC["colorbar_room_mm"])     # bar + its labels and title
+            x, w = x + SPEC["map_extra_left_mm"], w - SPEC["map_extra_left_mm"] - room
             return [(x, y, w, h), (x + w + SPEC["colorbar_gap_mm"], y, SPEC["colorbar_mm"], h)]
         else:
             ax = self._axes_mm(p.cell, ylab_chars=p.extra.get("ylab_chars", 2))
@@ -1864,6 +1985,8 @@ class Figure:
                              "layer.y.showAxes=2; layer.y.showLabels=0; yl.show=0; ")
                     if li == 0:
                         extra += "xb.show=0; "
+                    elif not p.extra.get("right_x_labels", True):     # short log segment: labels and title
+                        extra += "layer.x.showLabels=0; xb.show=0; "     # drawn by the preset
                 elif p.kind == "broken":       # open inner edges; one y axis on the left
                     extra = ("layer.y.showAxes=1; xb.show=0; " if li == 0 else
                              "layer.y.showAxes=2; layer.y.showLabels=0; layer.y.ticks=0; yl.show=0; ")
@@ -1885,7 +2008,8 @@ class Figure:
                              "layer.y.ticks=0; layer.y2.ticks=1; layer.y.showLabels=2; "
                              f"layer.y2.ticklength={SPEC['tick_pt']}; yr.show=1; "
                              f"yr.text$=\"{p.extra['ztitle']}\"; yr.fsize={SPEC['font_pt']}; "
-                             f"yr.font=font({SPEC['font']}); layer.y2.label.pt={SPEC['font_pt']}; ")
+                             f"yr.font=font({SPEC['font']}); layer.y2.label.pt={SPEC['font_pt']}; "
+                             f"layer.y2.label.divideby={p.extra.get('zscale', 1.0):g}; ")
                 # log axes get inward minor ticks to make values readable: 2..9 in every decade, or, on axes
                 # wider than 6 decades (major ticks every 2nd decade), one tick on the decade in between
                 lg = (p.graphs[0], li) if p.kind == "dualy" else (p.graphs[min(li, len(p.graphs) - 1)], 0)
@@ -1901,6 +2025,8 @@ class Figure:
                     extra += "layer.x.showLabels=0; layer.x.ticks=0; xb.show=0; "
                 if p.extra.get("hide_y_labels"):
                     extra += "layer.y.showLabels=0; layer.y.ticks=0; "
+                if p.kind == "split" and li == 1 and not p.extra.get("right_x_labels", True):
+                    extra += "layer.x.ticks=0; "                # ticks drawn by the preset (_log_tick_labels)
                 c.append(lt(pos + style + frame + extra, 30))
             # panel letter at the cell's top-left corner (none on a single-panel figure)
             cx, cy = cell[0], cell[1]
@@ -1914,9 +2040,10 @@ class Figure:
             if p.kind in ("split", "broken"):
                 lx, ly, lw, lh = rects[0]
                 rx, _, rw, _ = rects[1]
-                # one centred x title across both layers
-                c.append(lt(f"win -a {F}; page.active={k}; xb.text$=\"{p.extra['xtitle']}\"; xb.show=1; "
-                            f"xb.left=page.width*{(lx + (lw + rw) / 2) / pw:.4f}-xb.width/2;", 30))
+                # one centred x title across both layers (unless the preset drew it with its own tick labels)
+                if p.extra.get("right_x_labels", True):
+                    c.append(lt(f"win -a {F}; page.active={k}; xb.text$=\"{p.extra['xtitle']}\"; xb.show=1; "
+                                f"xb.left=page.width*{(lx + (lw + rw) / 2) / pw:.4f}-xb.width/2;", 30))
             for j, (text, color) in enumerate(p.extra.get("page_text", [])):
                 x, y, w, h = rects[0]
                 tx = x + w + 1.0 - text_width_mm(text)
