@@ -791,7 +791,7 @@ class Figure:
         """Scatter of kinetic traces on a log time axis with Origin NLFit curves on top (dashed; a lighter shade
         of each trace's colour when there are several traces, dark grey for a single one)."""
         if fit_from == "columns":
-            return self._given_fit(file, ytitle, logarithmic=False)
+            return self._given_fit(file, ytitle, logarithmic=False, log_time=True, t_min=t_min)
         cell = self._cell(); axes_mm = self._axes_mm(cell)
         g = self._new_graph_name()
         header, data = read_csv(Path(file))
@@ -978,29 +978,56 @@ class Figure:
         self._key(g, ax, ay, axes_mm, items, key_corner, points=[(data[0], c) for c in data[1:]])
         self.panels.append(Panel("normal", [g], cell))
 
-    def _given_fit(self, file, ytitle, logarithmic):
-        """Draw supplied fit values. Each finite run is a separate Origin plot."""
+    def _given_fit(self, file, ytitle, logarithmic, log_time=False, t_min=None):
+        """Draw a fit computed elsewhere (columns Time, Observed, Fit, Residual; optional Sigma, IRF; nan where a
+        value is missing): observed points, the fit (and IRF) as lines, residuals in a panel below. Nothing is
+        refitted. logarithmic: log signal axis (TRPL counts). log_time: log time axis starting at t_min, as in
+        kinetics_fit (TA kinetics from ps to ns); else a linear time axis over the data range. Each finite run of
+        the fit is its own Origin plot, so a gap is never bridged."""
         header, data = read_csv(Path(file))
-        columns = dict(zip(header[1:], data[1:]))
-        t = data[0]
-        observed, fitted, residual = (columns[k] for k in ("Observed", "Fit", "Residual"))
         finite = math.isfinite
+        self._import(Path(file))                  # the whole table stays in the project
+        if log_time:
+            if not t_min or t_min <= 0:
+                t_min = min((x for x in data[0] if x > 0), default=None)
+            if t_min is None or t_min >= max(data[0]):
+                raise ValueError("No delays after t_min for a log time axis")
+            keep = [i for i, x in enumerate(data[0]) if x >= t_min]
+        else:
+            keep = list(range(len(data[0])))
+        t = [data[0][i] for i in keep]
+        columns = {k: [v[i] for i in keep] for k, v in zip(header[1:], data[1:])}
+        observed, fitted, residual = (columns[k] for k in ("Observed", "Fit", "Residual"))
         visible = [y for y in observed if finite(y) and (y > 0 or not logarithmic)]
         if not visible:
             raise ValueError("No visible observations")
-        lo, hi, xstep = nice_range(min(t), max(t))
-        ax = Axis(lo, hi)
+        # time axis over the data itself: no extra tick step on either side
+        if log_time:
+            ax, xstep = Axis(10 ** math.floor(math.log10(t_min) + 1e-9), log_hi(max(t)), log=True), None
+        else:
+            ax = Axis(min(t), max(t))
+            xstep = nice_step(ax.hi - ax.lo, 5)
         if logarithmic:
-            lo, hi = log_range(min(visible), max(visible) * 1.05)
-            ay, ystep = Axis(lo, hi, log=True), None
+            # the decay from the peak sets the bottom: noise before time zero would stretch the axis by decades
+            peak = max(range(len(observed)), key=lambda i: observed[i] if finite(observed[i]) else -math.inf)
+            decay = [y for y in observed[peak:] if finite(y) and y > 0] or visible
+            bottom = max(min(decay), max(visible) * 1e-5)
+            ay, ystep = Axis(10 ** math.floor(math.log10(bottom) + 1e-9), log_hi(max(visible) * 1.5), log=True), None
+            chars = tick_label_chars(ay)
         else:
             values = visible + [y for y in fitted if finite(y)]
             lo, hi, ystep = nice_range(min(values), max(values))
             ay = Axis(lo, hi)
+            chars = tick_label_chars(ay, ystep)
+        cell = self._cell()
+        axes_mm = self._axes_mm(cell, ylab_chars=chars)
+        main_mm = (axes_mm[0], axes_mm[1], axes_mm[2], axes_mm[3] * (1 - 0.27) - 2.5)   # see _layer_rects
         gm, gr = self._new_graph_name() + "M", self._new_graph_name() + "R"
-        book = self._import(Path(file))
-        self._plot_xy(gm, book, 1, header.index("Observed") + 1, "scatter", new=True)
-        self._symbol_style(gm, book, header.index("Observed") + 1, CAT[0], size=1.6)
+        shown = [(x, y) for x, y in zip(t, observed) if finite(y) and (y > 0 or not logarithmic)]
+        ob = self._import(write_csv(self.work_dir / f"{gm}_observed.csv", [header[0], "Observed"],
+                                    [[x for x, _ in shown], [y for _, y in shown]]))
+        self._plot_xy(gm, ob, 1, 2, "scatter", new=True)
+        self._symbol_style(gm, ob, 2, CAT[0], size=1.6)
         index = 0
         for key, color in (("IRF", "#999999"), ("Fit", CAT[1])):
             if key not in columns:
@@ -1014,15 +1041,10 @@ class Figure:
                 if start is None:
                     continue
                 index += 1
-                path = self.work_dir / f"{gm}_{key}{index}.csv"
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("w", newline="", encoding="utf-8") as stream:
-                    writer = csv.writer(stream)
-                    writer.writerow([header[0], key])
-                    writer.writerows(zip(t[start:i], columns[key][start:i]))
-                segment = self._import(path)
-                self._plot_xy(gm, segment, 1, 2, "line" if i-start > 1 else "scatter")
-                self._line_style(gm, index, color)
+                segment = self._import(write_csv(self.work_dir / f"{gm}_{key}{index}.csv", [header[0], key],
+                                                 [t[start:i], columns[key][start:i]]))
+                self._plot_xy(gm, segment, 1, 2, "line" if i - start > 1 else "scatter")
+                self._line_style(gm, index, color, width=SPEC["fit_pt"] if key == "Fit" else 0.75)
                 start = None
         sigma = columns.get("Sigma", [math.nan] * len(t))
         weighted = any(finite(s) and s > 0 and finite(r) for s, r in zip(sigma, residual))
@@ -1038,11 +1060,12 @@ class Figure:
         self._no_legend(gm)
         self._no_legend(gr)
         self._axes(gm, ax, ay, xstep, ystep, "", ytitle)
+        pow10_y = self._auto_pow10(gm, "y", ax, ay, main_mm, ytitle) if logarithmic else False
         extent = max(map(abs, yr)) or 1.0
         lo, hi, step = nice_range(-extent, extent, target=3)
         self._axes(gr, ax, Axis(lo, hi), xstep, step, header[0], title)
         self._zero_line(gr, ax)
-        self.panels.append(Panel("residual", [gm, gr], self._cell(), {"frac": 0.27}))
+        self.panels.append(Panel("residual", [gm, gr], cell, {"frac": 0.27, "ylab_chars": chars, "pow10_y": pow10_y}))
 
     @_preset
     def decay_residuals(self, file: Path, func="ExpDec2", tail_from_peak=0.3, t_max=None,
