@@ -787,9 +787,11 @@ class Figure:
 
     @_preset
     def kinetics_fit(self, file: Path, cols: list[int] | None = None, t_min=0.3, func="ExpDec2",
-                     xtitle="Time delay (ps)", ytitle=r"\g(D)\i(A) (mOD)", key_corner="auto"):
+                     xtitle="Time delay (ps)", ytitle=r"\g(D)\i(A) (mOD)", key_corner="auto", fit_from=None):
         """Scatter of kinetic traces on a log time axis with Origin NLFit curves on top (dashed; a lighter shade
         of each trace's colour when there are several traces, dark grey for a single one)."""
+        if fit_from == "columns":
+            return self._given_fit(file, ytitle, logarithmic=False)
         cell = self._cell(); axes_mm = self._axes_mm(cell)
         g = self._new_graph_name()
         header, data = read_csv(Path(file))
@@ -976,13 +978,81 @@ class Figure:
         self._key(g, ax, ay, axes_mm, items, key_corner, points=[(data[0], c) for c in data[1:]])
         self.panels.append(Panel("normal", [g], cell))
 
+    def _given_fit(self, file, ytitle, logarithmic):
+        """Draw supplied fit values. Each finite run is a separate Origin plot."""
+        header, data = read_csv(Path(file))
+        columns = dict(zip(header[1:], data[1:]))
+        t = data[0]
+        observed, fitted, residual = (columns[k] for k in ("Observed", "Fit", "Residual"))
+        finite = math.isfinite
+        visible = [y for y in observed if finite(y) and (y > 0 or not logarithmic)]
+        if not visible:
+            raise ValueError("No visible observations")
+        lo, hi, xstep = nice_range(min(t), max(t))
+        ax = Axis(lo, hi)
+        if logarithmic:
+            lo, hi = log_range(min(visible), max(visible) * 1.05)
+            ay, ystep = Axis(lo, hi, log=True), None
+        else:
+            values = visible + [y for y in fitted if finite(y)]
+            lo, hi, ystep = nice_range(min(values), max(values))
+            ay = Axis(lo, hi)
+        gm, gr = self._new_graph_name() + "M", self._new_graph_name() + "R"
+        book = self._import(Path(file))
+        self._plot_xy(gm, book, 1, header.index("Observed") + 1, "scatter", new=True)
+        self._symbol_style(gm, book, header.index("Observed") + 1, CAT[0], size=1.6)
+        index = 0
+        for key, color in (("IRF", "#999999"), ("Fit", CAT[1])):
+            if key not in columns:
+                continue
+            start = None
+            for i, y in enumerate(columns[key] + [math.nan]):
+                if finite(y) and (not logarithmic or y > 0):
+                    if start is None:
+                        start = i
+                    continue
+                if start is None:
+                    continue
+                index += 1
+                path = self.work_dir / f"{gm}_{key}{index}.csv"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("w", newline="", encoding="utf-8") as stream:
+                    writer = csv.writer(stream)
+                    writer.writerow([header[0], key])
+                    writer.writerows(zip(t[start:i], columns[key][start:i]))
+                segment = self._import(path)
+                self._plot_xy(gm, segment, 1, 2, "line" if i-start > 1 else "scatter")
+                self._line_style(gm, index, color)
+                start = None
+        sigma = columns.get("Sigma", [math.nan] * len(t))
+        weighted = any(finite(s) and s > 0 and finite(r) for s, r in zip(sigma, residual))
+        pairs = [(x, r / s if weighted else r) for x, r, s in zip(t, residual, sigma)
+                 if finite(r) and (not weighted or (finite(s) and s > 0))]
+        if not pairs:
+            raise ValueError("No finite residuals")
+        xt, yr = zip(*pairs)
+        title = "Weighted residual" if weighted else "Residual"
+        rb = self._import(write_csv(self.work_dir / f"{gr}_residual.csv", [header[0], title], [xt, yr]))
+        self._plot_xy(gr, rb, 1, 2, "scatter", new=True)
+        self._symbol_style(gr, rb, 2, CAT[0], size=1.4)
+        self._no_legend(gm)
+        self._no_legend(gr)
+        self._axes(gm, ax, ay, xstep, ystep, "", ytitle)
+        extent = max(map(abs, yr)) or 1.0
+        lo, hi, step = nice_range(-extent, extent, target=3)
+        self._axes(gr, ax, Axis(lo, hi), xstep, step, header[0], title)
+        self._zero_line(gr, ax)
+        self.panels.append(Panel("residual", [gm, gr], self._cell(), {"frac": 0.27}))
+
     @_preset
     def decay_residuals(self, file: Path, func="ExpDec2", tail_from_peak=0.3, t_max=None,
-                        xtitle=None, ytitle="Counts", time_unit="ns", tail_from_peak_ns=None):
+                        xtitle=None, ytitle="Counts", time_unit="ns", tail_from_peak_ns=None, fit_from=None):
         """TCSPC / Kerr decay on a log count axis with IRF, tail fit, and weighted residuals below.
         Times are in `time_unit` (ns for TCSPC, ps for Kerr-gated data): the x title (default "Time (<unit>)"),
         the tau labels and `tail_from_peak` (fit start after the peak) all use it. `tail_from_peak_ns` is the
         old name of `tail_from_peak`."""
+        if fit_from == "columns":
+            return self._given_fit(file, ytitle, logarithmic=True)
         cell = self._cell()
         gm, gr = self._new_graph_name() + "M", self._new_graph_name() + "R"
         header, data = read_csv(Path(file))

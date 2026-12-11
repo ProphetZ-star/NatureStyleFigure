@@ -72,6 +72,9 @@ for f in pick("weibull"):
 for f in pick("stability"):
     jobs.append(("stability", f.stem, "stability", f, {}))
 
+fit_fixture = HERE / "tests" / "supplied_fit.csv"
+jobs.append(("fit_columns", "signed_fit", "kinetics_fit", fit_fixture, {"fit_from": "columns"}))
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     workers = int(args.pop(args.index("--workers") + 1)) if "--workers" in args else None

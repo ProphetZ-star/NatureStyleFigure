@@ -1,0 +1,6 @@
+Time (ps),Observed,Sigma,Fit,Residual
+0,-2,.1,-1.9,-.1
+1,-1,.1,-1.1,.1
+2,nan,nan,nan,nan
+3,-.4,.1,-.38,-.02
+4,-.2,.1,-.22,.02
