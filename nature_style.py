@@ -516,7 +516,7 @@ class Figure:
     def _import(self, path: Path) -> str:
         self._book += 1
         book = f"B{self._book}"
-        self._page_names.update(name.casefold() for name in (book, path.stem, self._book_title(path)))
+        self._page_names.update(name.casefold() for name in (book, self._book_title(path)))
         self._stem[book] = Path(path).stem          # import_csv names the sheet after the file
         # absolute path: the MCP server resolves relative paths against its own working directory
         self.calls.append(tool("import_csv", file_path=str(Path(path).resolve()), sheet_name=book, maxlen=60))
@@ -2197,7 +2197,7 @@ def single(preset: str, *args, out: Path | str, name: str | None = None, width_m
 
         run(single("power_law", "PD_001.csv", out="out/PD_001").calls)
     """
-    stem = re.sub(r"[^A-Za-z0-9]", "", name or Path(out).stem)
+    stem = re.sub(r"[^A-Za-z0-9_]", "", name or Path(out).stem)
     fig = Figure(("F" + stem if not stem[:1].isalpha() else stem)[:20] or "Fig",
                  width_mm, height_mm, work_dir=work_dir)
     getattr(fig, preset)(*[Path(a) if isinstance(a, str) and a.lower().endswith(".csv") else a for a in args],

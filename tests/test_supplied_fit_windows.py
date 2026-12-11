@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from nature_style import single
+from nature_style import Figure, single
 
 
 class SuppliedFitWindows(unittest.TestCase):
@@ -17,6 +17,18 @@ class SuppliedFitWindows(unittest.TestCase):
                 writer.writerow([t, -2, f, -2 - f])
         return single('kinetics_fit', path, out=folder / name,
                       fit_from='columns', work_dir=folder / 'work')
+
+    def test_only_origin_page_names_are_reserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ('TA_001', 'PeakLast'):
+                fig = Figure(name, work_dir=root / 'work')
+                fig._import(root / (name + '.csv'))
+                actual = fig._output_page_name(name)
+                self.assertEqual(actual == name, name == 'TA_001')
+            fig = self.make_figure(root, 'TA_001', [1, 2, 3], [-1, -2, -3])
+            exports = [call['args']['graph_name'] for call in fig.calls if call.get('tool') == 'export_graph']
+            self.assertEqual(exports, ['TA_001', 'TA_001'])
 
     def test_graph_name_does_not_collide_with_imported_file(self):
         with tempfile.TemporaryDirectory() as tmp:
