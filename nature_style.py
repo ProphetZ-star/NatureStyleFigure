@@ -437,6 +437,7 @@ class Figure:
         self.panels: list[Panel] = []
         self.calls: list[dict] = [tool("new_project")]
         self._book = 0
+        self._page_names = set()
         self._stem: dict[str, str] = {}
         self._occ: dict[str, dict] = {}
         self._overhang: dict[str, float] = {}      # graph -> mm the last x tick label sticks out on the right
@@ -515,6 +516,7 @@ class Figure:
     def _import(self, path: Path) -> str:
         self._book += 1
         book = f"B{self._book}"
+        self._page_names.update(name.casefold() for name in (book, path.stem, self._book_title(path)))
         self._stem[book] = Path(path).stem          # import_csv names the sheet after the file
         # absolute path: the MCP server resolves relative paths against its own working directory
         self.calls.append(tool("import_csv", file_path=str(Path(path).resolve()), sheet_name=book, maxlen=60))
@@ -787,11 +789,11 @@ class Figure:
 
     @_preset
     def kinetics_fit(self, file: Path, cols: list[int] | None = None, t_min=0.3, func="ExpDec2",
-                     xtitle="Time delay (ps)", ytitle=r"\g(D)\i(A) (mOD)", key_corner="auto", fit_from=None):
+                     xtitle="Time delay (ps)", ytitle=r"\g(D)\i(A) (mOD)", key_corner="auto", fit_from=None, fit_window=None):
         """Scatter of kinetic traces on a log time axis with Origin NLFit curves on top (dashed; a lighter shade
         of each trace's colour when there are several traces, dark grey for a single one)."""
         if fit_from == "columns":
-            return self._given_fit(file, ytitle, logarithmic=False, log_time=True, t_min=t_min)
+            return self._given_fit(file, ytitle, logarithmic=False, fit_window=fit_window)
         cell = self._cell(); axes_mm = self._axes_mm(cell)
         g = self._new_graph_name()
         header, data = read_csv(Path(file))
@@ -978,35 +980,42 @@ class Figure:
         self._key(g, ax, ay, axes_mm, items, key_corner, points=[(data[0], c) for c in data[1:]])
         self.panels.append(Panel("normal", [g], cell))
 
-    def _given_fit(self, file, ytitle, logarithmic, log_time=False, t_min=None):
-        """Draw a fit computed elsewhere (columns Time, Observed, Fit, Residual; optional Sigma, IRF; nan where a
-        value is missing): observed points, the fit (and IRF) as lines, residuals in a panel below. Nothing is
-        refitted. logarithmic: log signal axis (TRPL counts). log_time: log time axis starting at t_min, as in
-        kinetics_fit (TA kinetics from ps to ns); else a linear time axis over the data range. Each finite run of
-        the fit is its own Origin plot, so a gap is never bridged."""
+    def _given_fit(self, file, ytitle, logarithmic, fit_window=None):
+        """Draw supplied fit values in contiguous runs. For TA, both panels share the fitted time window."""
         header, data = read_csv(Path(file))
         finite = math.isfinite
-        self._import(Path(file))                  # the whole table stays in the project
-        if log_time:
-            if not t_min or t_min <= 0:
-                t_min = min((x for x in data[0] if x > 0), default=None)
-            if t_min is None or t_min >= max(data[0]):
-                raise ValueError("No delays after t_min for a log time axis")
-            keep = [i for i, x in enumerate(data[0]) if x >= t_min]
-        else:
+        self._import(Path(file))  # Keep the complete physical-time table in the Origin project.
+        if logarithmic:
             keep = list(range(len(data[0])))
+        else:
+            residuals = data[header.index("Residual")]
+            valid = [t for t, r in zip(data[0], residuals) if finite(t) and finite(r)]
+            if not valid:
+                raise ValueError("No finite residuals")
+            lo, hi = fit_window if fit_window is not None else (min(valid), max(valid))
+            keep = [i for i, t in enumerate(data[0]) if lo <= t <= hi]
+        if not keep:
+            raise ValueError("No observations inside the specified fit window")
         t = [data[0][i] for i in keep]
         columns = {k: [v[i] for i in keep] for k, v in zip(header[1:], data[1:])}
         observed, fitted, residual = (columns[k] for k in ("Observed", "Fit", "Residual"))
         visible = [y for y in observed if finite(y) and (y > 0 or not logarithmic)]
         if not visible:
             raise ValueError("No visible observations")
-        # time axis over the data itself: no extra tick step on either side
-        if log_time:
-            ax, xstep = Axis(10 ** math.floor(math.log10(t_min) + 1e-9), log_hi(max(t)), log=True), None
+        lo, hi = min(t), max(t)
+        split_at = 0.002 if "(ns)" in header[0] else 2.0
+        # A long cross-zero trace needs room for its rising edge as well as late-time dynamics.
+        split = not logarithmic and -5 * split_at <= lo <= 0 and hi >= 20 * split_at
+        if split:
+            axes = [(Axis(lo - 0.02 * (split_at - lo), split_at), nice_step(split_at - lo, 3)),
+                    (Axis(split_at, hi * (hi / split_at) ** 0.018, log=True), None)]
+        elif not logarithmic and lo > 0 and hi / lo >= 10:
+            axes = [(Axis(lo / (hi / lo) ** 0.012, hi * (hi / lo) ** 0.012, log=True), None)]
         else:
-            ax = Axis(min(t), max(t))
-            xstep = nice_step(ax.hi - ax.lo, 5)
+            pad = (hi - lo) * 0.008 if not logarithmic else 0
+            if lo == hi:
+                pad = max(abs(lo) * 0.01, 1e-6)
+            axes = [(Axis(lo - pad, hi + pad), nice_step(hi - lo + 2 * pad, 5))]
         if logarithmic:
             # the decay from the peak sets the bottom: noise before time zero would stretch the axis by decades
             peak = max(range(len(observed)), key=lambda i: observed[i] if finite(observed[i]) else -math.inf)
@@ -1022,13 +1031,11 @@ class Figure:
         cell = self._cell()
         axes_mm = self._axes_mm(cell, ylab_chars=chars)
         main_mm = (axes_mm[0], axes_mm[1], axes_mm[2], axes_mm[3] * (1 - 0.27) - 2.5)   # see _layer_rects
-        gm, gr = self._new_graph_name() + "M", self._new_graph_name() + "R"
+        prefix = self._new_graph_name()
         shown = [(x, y) for x, y in zip(t, observed) if finite(y) and (y > 0 or not logarithmic)]
-        ob = self._import(write_csv(self.work_dir / f"{gm}_observed.csv", [header[0], "Observed"],
+        ob = self._import(write_csv(self.work_dir / f"{prefix}_observed.csv", [header[0], "Observed"],
                                     [[x for x, _ in shown], [y for _, y in shown]]))
-        self._plot_xy(gm, ob, 1, 2, "scatter", new=True)
-        self._symbol_style(gm, ob, 2, CAT[0], size=1.6)
-        index = 0
+        segments = []
         for key, color in (("IRF", "#999999"), ("Fit", CAT[1])):
             if key not in columns:
                 continue
@@ -1040,11 +1047,10 @@ class Figure:
                     continue
                 if start is None:
                     continue
-                index += 1
-                segment = self._import(write_csv(self.work_dir / f"{gm}_{key}{index}.csv", [header[0], key],
+                segment = self._import(write_csv(self.work_dir / f"{prefix}_{key}{len(segments)}.csv", [header[0], key],
                                                  [t[start:i], columns[key][start:i]]))
-                self._plot_xy(gm, segment, 1, 2, "line" if i - start > 1 else "scatter")
-                self._line_style(gm, index, color, width=SPEC["fit_pt"] if key == "Fit" else 0.75)
+                segments.append((segment, "line" if i - start > 1 else "scatter", color,
+                                 SPEC["fit_pt"] if key == "Fit" else 0.75))
                 start = None
         sigma = columns.get("Sigma", [math.nan] * len(t))
         weighted = any(finite(s) and s > 0 and finite(r) for s, r in zip(sigma, residual))
@@ -1054,18 +1060,31 @@ class Figure:
             raise ValueError("No finite residuals")
         xt, yr = zip(*pairs)
         title = "Weighted residual" if weighted else "Residual"
-        rb = self._import(write_csv(self.work_dir / f"{gr}_residual.csv", [header[0], title], [xt, yr]))
-        self._plot_xy(gr, rb, 1, 2, "scatter", new=True)
-        self._symbol_style(gr, rb, 2, CAT[0], size=1.4)
-        self._no_legend(gm)
-        self._no_legend(gr)
-        self._axes(gm, ax, ay, xstep, ystep, "", ytitle)
-        pow10_y = self._auto_pow10(gm, "y", ax, ay, main_mm, ytitle) if logarithmic else False
+        rb = self._import(write_csv(self.work_dir / f"{prefix}_residual.csv", [header[0], title], [xt, yr]))
         extent = max(map(abs, yr)) or 1.0
         lo, hi, step = nice_range(-extent, extent, target=3)
-        self._axes(gr, ax, Axis(lo, hi), xstep, step, header[0], title)
-        self._zero_line(gr, ax)
-        self.panels.append(Panel("residual", [gm, gr], cell, {"frac": 0.27, "ylab_chars": chars, "pow10_y": pow10_y}))
+        main_graphs, residual_graphs = [], []
+        pow10_y = False
+        for column, (ax, xstep) in enumerate(axes):
+            gm, gr = f"{prefix}M{column}", f"{prefix}R{column}"
+            main_graphs.append(gm)
+            residual_graphs.append(gr)
+            self._plot_xy(gm, ob, 1, 2, "scatter", new=True)
+            self._symbol_style(gm, ob, 2, CAT[0], size=1.6)
+            for index, (book, kind, color, width) in enumerate(segments, 1):
+                self._plot_xy(gm, book, 1, 2, kind)
+                self._line_style(gm, index, color, width=width)
+            self._plot_xy(gr, rb, 1, 2, "scatter", new=True)
+            self._symbol_style(gr, rb, 2, CAT[0], size=1.4)
+            self._no_legend(gm)
+            self._no_legend(gr)
+            self._axes(gm, ax, ay, xstep, ystep, "", ytitle)
+            if logarithmic:
+                pow10_y = self._auto_pow10(gm, "y", ax, ay, main_mm, ytitle)
+            self._axes(gr, ax, Axis(lo, hi), xstep, step, header[0], title)
+            self._zero_line(gr, ax)
+        self.panels.append(Panel("split_residual" if split else "residual", main_graphs + residual_graphs, cell,
+                                 {"frac": 0.27, "ylab_chars": chars, "pow10_y": pow10_y, "xtitle": header[0]}))
 
     @_preset
     def decay_residuals(self, file: Path, func="ExpDec2", tail_from_peak=0.3, t_max=None,
@@ -1986,9 +2005,14 @@ class Figure:
         if p.kind == "broken":
             w0, w1 = p.extra["widths"]
             return [(x, y, w0, h), (x + w0 + p.extra["gap_mm"], y, w1, h)]
-        if p.kind == "residual":
+        if p.kind in ("residual", "split_residual"):
             rh = h * p.extra["frac"]
-            return [(x, y, w, h - rh - 2.5), (x, y + h - rh, w, rh)]
+            rows = [(x, y, w, h - rh - 2.5), (x, y + h - rh, w, rh)]
+            if p.kind == "split_residual":
+                lw = w * 0.32
+                return [rect for _, top, _, height in rows for rect in
+                        ((x, top, lw, height), (x + lw, top, w - lw, height))]
+            return rows
         if p.kind == "dualy":
             return [ax, ax]
         return [ax]
@@ -2020,25 +2044,38 @@ class Figure:
         # the composed page first, keeping the sources while the per-panel pages still need them
         title = (f"{self.name} 组图（{len(self.panels)} 个面板）" if multi
                  else self.panels[0].extra.get("title", self.name))
-        self._merge([g for p in self.panels for g in p.graphs], self.name, self.w, self.h, keep=multi, title=title)
-        self._style_page(self.name, self.w, self.h, everything, letters=multi)
+        graphs = [g for p in self.panels for g in p.graphs]
+        self._page_names.update(g.casefold() for g in graphs)
+        output_page = self._output_page_name(self.name)
+        self._merge(graphs, output_page, self.w, self.h, keep=multi, title=title)
+        self._style_page(output_page, self.w, self.h, everything, letters=multi)
         for pi, p, rects, (cx, cy, cw, ch) in everything if multi else []:
             # the panel's own cell cut out of the composed layout: same frame size, so labels, 10^n ticks
             # and the 1:1 Nyquist scale stay exact; room on the right for the last x tick label
             pw = cw
             shifted = [(x - cx, y - cy, w, h) for x, y, w, h in rects]
-            name = f"{self.name}{chr(97 + pi)}"
+            name = self._output_page_name(f"{self.name}{chr(97 + pi)}")
             self._merge(p.graphs, name, pw, ch, keep=False,
                         title=f"{self.name} ({chr(97 + pi)}) {p.extra.get('title', '')}".strip())
             self._style_page(name, pw, ch, [(pi, p, shifted, (0.0, 0.0, cw, ch))], letters=False)
         out_base = Path(out_base)
         out_base.parent.mkdir(parents=True, exist_ok=True)
-        F = self.name
+        F = output_page
         c += [tool("export_graph", output_path=str(out_base) + ".png", graph_name=F,
                    width=round(self.w / 25.4 * png_dpi), maxlen=60),
               tool("export_graph", output_path=str(out_base) + ".pdf", graph_name=F, maxlen=60),
               tool("save_project", file_path=str(out_base) + ".opju", maxlen=60)]
         return self
+
+    def _output_page_name(self, requested):
+        # Origin resolves both short and long workbook names in the same window namespace.
+        name = requested
+        suffix = 1
+        while name.casefold() in self._page_names:
+            name = f"NSFig{suffix}"
+            suffix += 1
+        self._page_names.add(name.casefold())
+        return name
 
     def _merge(self, graphs, name, pw, ph, keep, title=""):
         """Merge the listed graphs (layers in list order) onto a new page `name` of pw x ph mm, long name `title`."""
@@ -2083,6 +2120,11 @@ class Figure:
                 elif p.kind == "broken":       # open inner edges; one y axis on the left
                     extra = ("layer.y.showAxes=1; xb.show=0; " if li == 0 else
                              "layer.y.showAxes=2; layer.y.showLabels=0; layer.y.ticks=0; yl.show=0; ")
+                elif p.kind == "split_residual":
+                    extra = ("layer.y.showAxes=1; xb.show=0; " if li % 2 == 0 else
+                             "layer.y.showAxes=2; layer.y.showLabels=0; layer.y.ticks=0; yl.show=0; ")
+                    if li < 2:
+                        extra += "layer.x.showLabels=0; xb.show=0; "
                 elif p.kind == "residual":
                     extra = "layer.x.showLabels=0; xb.show=0; " if li == 0 else ""
                 elif p.kind == "dualy":
@@ -2130,7 +2172,7 @@ class Figure:
                             f"pl{letter}.font=font({SPEC['font']}); pl{letter}.background=0; "
                             f"pl{letter}.left=page.width*{(cx + 0.3) / pw:.4f}; "
                             f"pl{letter}.top=page.height*{(cy + 0.2) / ph:.4f};", 30))
-            if p.kind in ("split", "broken"):
+            if p.kind in ("split", "broken", "split_residual"):
                 lx, ly, lw, lh = rects[0]
                 rx, _, rw, _ = rects[1]
                 # one centred x title across both layers (unless the preset drew it with its own tick labels)
