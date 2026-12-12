@@ -383,7 +383,7 @@ class Panel:
 # Display names (Long name) of the graphs a preset makes, and of derived worksheets (by file-name tag)
 PRESET_NAMES = {
     "spectra_lines": "光谱", "kinetics_fit": "动力学拟合", "linlog_kinetics": "动力学", "ta_map": "瞬态吸收二维图",
-    "spectral_peak_fit": "光谱峰拟合", "component_spectra": "成分谱", "decay_residuals": "荧光衰减", "power_law": "功率依赖", "polar": "偏振极坐标",
+    "series_trend": "系列趋势", "spectral_peak_fit": "光谱峰拟合", "component_spectra": "成分谱", "decay_residuals": "荧光衰减", "power_law": "功率依赖", "polar": "偏振极坐标",
     "stacked_offset": "偏移叠加谱", "dual_y_waveform": "双Y轴波形", "transfer_curves": "转移曲线",
     "output_curves": "输出曲线", "nyquist": "Nyquist图", "bode": "Bode图", "box_points": "器件统计",
     "weibull": "Weibull分布", "stability": "稳定性",
@@ -979,6 +979,24 @@ class Figure:
         self._occupy(g, ax, ay, axes_mm, [([ax.lo, ax.hi], [0, 0])], "guide")
         self._key(g, ax, ay, axes_mm, items, key_corner, points=[(data[0], c) for c in data[1:]])
         self.panels.append(Panel("normal", [g], cell))
+
+    @_preset
+    def series_trend(self, file: Path, xtitle="Condition", ytitle="Value"):
+        """Independent observations, including repeated x values, on linear axes."""
+        _, cols = read_csv(Path(file))
+        x, y = cols[:2]
+        if not x or not all(math.isfinite(v) for col in (x, y) for v in col):
+            raise ValueError("A series needs finite xy pairs")
+        cell = self._cell()
+        graph = self._new_graph_name()
+        book = self._import(Path(file))
+        self._plot_xy(graph, book, 1, 2, "scatter", new=True)
+        self._symbol_style(graph, book, 2, CAT[0], size=3.0)
+        self._no_legend(graph)
+        xl, xh, xs = nice_range(min(x), max(x))
+        yl, yh, ys = nice_range(min(y), max(y))
+        self._axes(graph, Axis(xl, xh), Axis(yl, yh), xs, ys, xtitle, ytitle)
+        self.panels.append(Panel("normal", [graph], cell))
 
     @_preset
     def spectral_peak_fit(self, file: Path, ytitle="Intensity"):
