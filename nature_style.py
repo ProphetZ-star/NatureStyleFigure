@@ -383,7 +383,7 @@ class Panel:
 # Display names (Long name) of the graphs a preset makes, and of derived worksheets (by file-name tag)
 PRESET_NAMES = {
     "spectra_lines": "光谱", "kinetics_fit": "动力学拟合", "linlog_kinetics": "动力学", "ta_map": "瞬态吸收二维图",
-    "component_spectra": "成分谱", "decay_residuals": "荧光衰减", "power_law": "功率依赖", "polar": "偏振极坐标",
+    "spectral_peak_fit": "光谱峰拟合", "component_spectra": "成分谱", "decay_residuals": "荧光衰减", "power_law": "功率依赖", "polar": "偏振极坐标",
     "stacked_offset": "偏移叠加谱", "dual_y_waveform": "双Y轴波形", "transfer_curves": "转移曲线",
     "output_curves": "输出曲线", "nyquist": "Nyquist图", "bode": "Bode图", "box_points": "器件统计",
     "weibull": "Weibull分布", "stability": "稳定性",
@@ -980,7 +980,12 @@ class Figure:
         self._key(g, ax, ay, axes_mm, items, key_corner, points=[(data[0], c) for c in data[1:]])
         self.panels.append(Panel("normal", [g], cell))
 
-    def _given_fit(self, file, ytitle, logarithmic, fit_window=None):
+    @_preset
+    def spectral_peak_fit(self, file: Path, ytitle="Intensity"):
+        """Linear spectral axis, signed component curves, supplied total fit and residuals."""
+        return self._given_fit(file, ytitle, logarithmic=False, spectral=True)
+
+    def _given_fit(self, file, ytitle, logarithmic, fit_window=None, spectral=False):
         """Draw supplied fit values in contiguous runs. For TA, both panels share the fitted time window."""
         header, data = read_csv(Path(file))
         finite = math.isfinite
@@ -1002,14 +1007,17 @@ class Figure:
         visible = [y for y in observed if finite(y) and (y > 0 or not logarithmic)]
         if not visible:
             raise ValueError("No visible observations")
+        peaks = [key for key in columns if key.startswith("Peak")] if spectral else []
+        if spectral and not 1 <= len(peaks) <= 4:
+            raise ValueError("Expected one to four Peak columns")
         lo, hi = min(t), max(t)
         split_at = 0.002 if "(ns)" in header[0] else 2.0
         # A long cross-zero trace needs room for its rising edge as well as late-time dynamics.
-        split = not logarithmic and -5 * split_at <= lo <= 0 and hi >= 20 * split_at
+        split = not spectral and not logarithmic and -5 * split_at <= lo <= 0 and hi >= 20 * split_at
         if split:
             axes = [(Axis(lo - 0.02 * (split_at - lo), split_at), nice_step(split_at - lo, 3)),
                     (Axis(split_at, hi * (hi / split_at) ** 0.018, log=True), None)]
-        elif not logarithmic and lo > 0 and hi / lo >= 10:
+        elif not spectral and not logarithmic and lo > 0 and hi / lo >= 10:
             axes = [(Axis(lo / (hi / lo) ** 0.012, hi * (hi / lo) ** 0.012, log=True), None)]
         else:
             pad = (hi - lo) * 0.008 if not logarithmic else 0
@@ -1025,6 +1033,7 @@ class Figure:
             chars = tick_label_chars(ay)
         else:
             values = visible + [y for y in fitted if finite(y)]
+            values.extend(y for k in peaks for y in columns[k] if finite(y))
             lo, hi, ystep = nice_range(min(values), max(values))
             ay = Axis(lo, hi)
             chars = tick_label_chars(ay, ystep)
@@ -1036,7 +1045,8 @@ class Figure:
         ob = self._import(write_csv(self.work_dir / f"{prefix}_observed.csv", [header[0], "Observed"],
                                     [[x for x, _ in shown], [y for _, y in shown]]))
         segments = []
-        for key, color in (("IRF", "#999999"), ("Fit", CAT[1])):
+        curves = [(key, CAT[i+2]) for i, key in enumerate(peaks)] if spectral else [("IRF", "#999999")]
+        for key, color in curves + [("Fit", CAT[1])]:
             if key not in columns:
                 continue
             start = None
@@ -1073,7 +1083,7 @@ class Figure:
             self._symbol_style(gm, ob, 2, CAT[0], size=1.6)
             for index, (book, kind, color, width) in enumerate(segments, 1):
                 self._plot_xy(gm, book, 1, 2, kind)
-                self._line_style(gm, index, color, width=width)
+                self._line_style(gm, index, color, width=width, dash=spectral and width == 0.75)
             self._plot_xy(gr, rb, 1, 2, "scatter", new=True)
             self._symbol_style(gr, rb, 2, CAT[0], size=1.4)
             self._no_legend(gm)
