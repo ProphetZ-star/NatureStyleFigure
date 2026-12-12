@@ -982,19 +982,48 @@ class Figure:
 
     @_preset
     def series_trend(self, file: Path, xtitle="Condition", ytitle="Value"):
-        """Independent observations, including repeated x values, on linear axes."""
-        _, cols = read_csv(Path(file))
+        """Linear scatter. Optional labelled Y standard errors can be sparse."""
+        header, cols = read_csv(Path(file))
         x, y = cols[:2]
         if not x or not all(math.isfinite(v) for col in (x, y) for v in col):
             raise ValueError("A series needs finite xy pairs")
+        bars = len(header) >= 3 and header[2] in ("Y_local_SE", "Y_round_SE")
+        errors = cols[2] if bars else [math.nan] * len(y)
+        if any(e < 0 or math.isinf(e) for e in errors):
+            raise ValueError("Invalid standard error")
+        present = [i for i, e in enumerate(errors) if math.isfinite(e)]
+        absent = [i for i, e in enumerate(errors) if not math.isfinite(e)]
         cell = self._cell()
         graph = self._new_graph_name()
-        book = self._import(Path(file))
-        self._plot_xy(graph, book, 1, 2, "scatter", new=True)
-        self._symbol_style(graph, book, 2, CAT[0], size=3.0)
+
+        def subset(indices, count, tag):
+            if len(indices) == len(x) and len(cols) == count:
+                return Path(file)
+            # Never give Origin a missing error as a numeric zero. Keep the
+            # original precision, including near-coincident experimental x.
+            target = self.work_dir / f"{self.name}_{Path(file).stem}_{tag}.csv"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("w", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                writer.writerow(header[:count])
+                writer.writerows([col[i] for col in cols[:count]] for i in indices)
+            return target
+
+        if present:
+            book = self._import(subset(present, 3, "with_SE"))
+            self.calls.append(tool("set_column_designations", designations="XYE", sheet_name=book))
+            self.calls.append(lt(f"win -t p origin {graph}; plotxy iy:=[{book}]1!(1,2,3,) "
+                                 f"plot:=201 ogl:=[{graph}]1!;", 40))
+            self._symbol_style(graph, book, 2, CAT[0], size=3.0)
+        if absent:
+            book = self._import(subset(absent, 2, "without_SE"))
+            self._plot_xy(graph, book, 1, 2, "scatter", new=not present)
+            self._symbol_style(graph, book, 2, CAT[0], size=3.0)
         self._no_legend(graph)
         xl, xh, xs = nice_range(min(x), max(x))
-        yl, yh, ys = nice_range(min(y), max(y))
+        low = min(y + [y[i] - errors[i] for i in present])
+        high = max(y + [y[i] + errors[i] for i in present])
+        yl, yh, ys = nice_range(low, high)
         self._axes(graph, Axis(xl, xh), Axis(yl, yh), xs, ys, xtitle, ytitle)
         self.panels.append(Panel("normal", [graph], cell))
 
