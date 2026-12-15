@@ -127,6 +127,15 @@ async def _origin_data(session, tool_name, arguments=None):
     return payload.get("data") or {}
 
 
+async def _close_origin(session) -> bool:
+    try:
+        await _origin_data(session, "close_origin")
+        return True
+    except Exception as exc:
+        print(f"[FAIL] close_origin: {exc}", flush=True)
+        return False
+
+
 async def _draw_jobs(queue, prepared, records, session, worker, pid, run_dir, work_dir, retries, t_start):
     while not queue.empty():
         index = queue.get_nowait()
@@ -193,7 +202,10 @@ async def _batch(prepared, records, run_dir, retries, workers):
                 for session, worker, pid, work_dir in sessions
             ))
         finally:
-            released = [await _release_origin(session) for session, _, _, _ in sessions]
+            # A private worker's Origin is closed: only released, it would stay running hidden with the last
+            # figure's project open, and Windows keeps that .opju locked (it cannot be moved or deleted).
+            end = _close_origin if workers is not None else _release_origin
+            released = [await end(session) for session, _, _, _ in sessions]
     if not all(released):
         raise RuntimeError("At least one Origin instance did not confirm release.")
 
