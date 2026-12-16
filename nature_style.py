@@ -24,6 +24,7 @@ import json
 import math
 import os
 import re
+import struct
 import sys
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -124,6 +125,26 @@ def _mix(a: str, b: str, f: float) -> str:
 
 def hex_rgb(h: str) -> str:
     return ",".join(map(str, _rgb(h)))
+
+
+def write_pal(path: Path, colors) -> Path:
+    """An Origin colour palette (RIFF PAL, 256 entries) from evenly spaced colour stops ('#rrggbb' strings or
+    RGB tuples), interpolated linearly between the stops."""
+    stops = [tuple(_rgb(c)) if isinstance(c, str) else tuple(int(v) for v in c[:3]) for c in colors]
+    if len(stops) < 2:
+        raise ValueError("A palette needs at least two colours")
+    rgb = []
+    for i in range(256):
+        x = i / 255 * (len(stops) - 1)
+        k = min(int(x), len(stops) - 2)
+        f = x - k
+        rgb.append(tuple(round(a + (b - a) * f) for a, b in zip(stops[k], stops[k + 1])))
+    data = struct.pack("<HH", 0x300, 256) + b"".join(bytes((r, g, b, 0)) for r, g, b in rgb)
+    body = b"PAL data" + struct.pack("<I", len(data)) + data
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+    return path
 
 
 def tint(h: str, f: float = SPEC["tint"]) -> str:
@@ -757,8 +778,10 @@ class Figure:
     # ------------------------------------------------------------ presets
     @_preset
     def spectra_lines(self, files: list[Path], labels: list[str], xtitle="Wavelength (nm)",
-                      ytitle="Intensity (a.u.)", normalize=False, colors=None, key_corner="auto", xlim=None):
-        """Overlaid spectra (one file per curve, first two columns). Ordered series -> SEQ colours."""
+                      ytitle="Intensity (a.u.)", normalize=False, colors=None, key_corner="auto", xlim=None,
+                      xlog=False):
+        """Overlaid spectra (one file per curve, first two columns). Ordered series -> SEQ colours.
+        xlog: logarithmic x axis (e.g. kinetics on a log time axis); points at x <= 0 are not shown."""
         cell = self._cell(); axes_mm = self._axes_mm(cell)
         g = self._new_graph_name()
         colors = colors or (seq_colors(len(files)) if len(files) > 2 else CAT[:len(files)])
@@ -775,12 +798,21 @@ class Figure:
             b = self._import(Path(f))
             self._plot_xy(g, b, 1, 2, "line", new=(k == 0))
         self._no_legend(g)
-        ax = Axis(*(xlim or (min(xs), max(xs))))
+        if xlog:
+            keep = [(x, y) for x, y in zip(xs, ys) if x > 0]
+            if not keep:
+                raise ValueError("No points at x > 0 for a logarithmic x axis")
+            xs, ys = [x for x, _ in keep], [y for _, y in keep]
+            pts = [([x for x in px if x > 0], [y for x, y in zip(px, py) if x > 0]) for px, py in pts]
+            lo, hi = xlim or (min(xs), max(xs))
+            ax = Axis(10 ** math.floor(math.log10(lo) + 1e-9), log_hi(hi), log=True)
+        else:
+            ax = Axis(*(xlim or (min(xs), max(xs))))
         ylo, yhi, ystep = nice_range(min(0, min(ys)), max(ys) * 1.12)
         if min(ys) >= -0.02 * max(ys):               # non-negative data: start exactly at 0
             ylo = 0.0
         ay = Axis(ylo, yhi)
-        self._axes(g, ax, ay, nice_step(ax.hi - ax.lo), ystep, xtitle, ytitle)
+        self._axes(g, ax, ay, None if xlog else nice_step(ax.hi - ax.lo), ystep, xtitle, ytitle)
         for k, c in enumerate(colors):
             self._line_style(g, k, c)
         if len(files) > 1:                            # a single curve needs no key
@@ -789,11 +821,12 @@ class Figure:
 
     @_preset
     def kinetics_fit(self, file: Path, cols: list[int] | None = None, t_min=0.3, func="ExpDec2",
-                     xtitle="Time delay (ps)", ytitle=r"\g(D)\i(A) (mOD)", key_corner="auto", fit_from=None, fit_window=None):
+                     xtitle="Time delay (ps)", ytitle=r"\g(D)\i(A) (mOD)", key_corner="auto", fit_from=None, fit_window=None,
+                     time_axis=None):
         """Scatter of kinetic traces on a log time axis with Origin NLFit curves on top (dashed; a lighter shade
         of each trace's colour when there are several traces, dark grey for a single one)."""
         if fit_from == "columns":
-            return self._given_fit(file, ytitle, logarithmic=False, fit_window=fit_window)
+            return self._given_fit(file, ytitle, logarithmic=False, fit_window=fit_window, time_axis=time_axis)
         cell = self._cell(); axes_mm = self._axes_mm(cell)
         g = self._new_graph_name()
         header, data = read_csv(Path(file))
@@ -877,15 +910,19 @@ class Figure:
 
     @_preset
     def ta_map(self, file: Path, zlim=None, levels=40, xtitle="Wavelength (nm)", ytitle="Time delay (ps)",
-               t_min=0.1, ztitle=r"\g(D)\i(A) (mOD)", scale="auto"):
+               t_min=0.1, ztitle=r"\g(D)\i(A) (mOD)", scale="auto", time_axis="log", palette=None):
         """2D transient-absorption / time-resolved PL map: XYZ contour (handles non-uniform delays), log delay
         axis, no contour lines, colour bar on the right. scale: "diverging" (blue-white-red, symmetric about 0),
         "sequential" (viridis from 0 to the maximum; negative noise gets the lowest colour) or "auto"
-        (sequential when the shown data has no real negative part: min >= -2 % of max)."""
+        (sequential when the shown data has no real negative part: min >= -2 % of max).
+        time_axis: "log" (delays from t_min) or "linear" (all delays). palette: colour stops (low to high) to
+        use instead of the scale's own palette."""
         cell = self._cell()
         g = self._new_graph_name()
         header, data = read_csv(Path(file))
-        shown = [i for i, t in enumerate(data[0]) if t >= t_min]       # the coherent artefact near 0 is not shown
+        linear = time_axis == "linear"
+        # on a log axis the coherent artefact near 0 is not shown
+        shown = [i for i, t in enumerate(data[0]) if linear or t >= t_min]
         zs = [c[i] for c in data[1:] for i in shown]
         if scale == "auto":
             scale = "sequential" if min(zs) >= -0.02 * max(zs) else "diverging"
@@ -897,6 +934,8 @@ class Figure:
                          for st in {nice_step(zmax if seq else 2 * zmax, n) for n in (4, 5, 6)})
         step = -step
         zlo, pal = (0.0, SEQUENTIAL_PAL) if seq else (-zmax, DIVERGING_PAL)
+        if palette:
+            pal = write_pal(self.work_dir / f"{self.name}_palette.pal", palette)
         cmap = (f'layer.cmap.zmin={zlo}; layer.cmap.zmax={zmax}; layer.cmap.numMajorLevels=1; '
                 f'layer.cmap.numMinorLevels={levels}; layer.cmap.SetLevels(); layer.cmap.load("{pal}"); '
                 f'layer.cmap.stretchPal=1; layer.cmap.updateScale(); Spectrum1.show=0;')
@@ -949,8 +988,13 @@ class Figure:
                     + SPEC["margin"]["right"], 1.0 + lab_w + 1.4 + lines * TEXT_H_MM + 0.5)
         wl = [float(h) for h in header[1:]]
         ax = Axis(min(wl), max(wl))
-        ay = Axis(t_min, log_hi(max(data[0])), log=True)
-        self._axes(g, ax, ay, nice_step(ax.hi - ax.lo, 4), None, xtitle, ytitle)
+        if linear:
+            ts = [data[0][i] for i in shown]
+            ay = Axis(min(ts), max(ts))
+            self._axes(g, ax, ay, nice_step(ax.hi - ax.lo, 4), nice_step(ay.hi - ay.lo, 5), xtitle, ytitle)
+        else:
+            ay = Axis(t_min, log_hi(max(data[0])), log=True)
+            self._axes(g, ax, ay, nice_step(ax.hi - ax.lo, 4), None, xtitle, ytitle)
         self.panels.append(Panel("map", [g, gc], cell, {
             "zmax": zmax, "ztitle": title, "zscale": f,
             "colorbar_room": SPEC["colorbar_gap_mm"] + SPEC["colorbar_mm"] + right - SPEC["margin"]["right"]}))
@@ -1032,8 +1076,10 @@ class Figure:
         """Linear spectral axis, signed component curves, supplied total fit and residuals."""
         return self._given_fit(file, ytitle, logarithmic=False, spectral=True)
 
-    def _given_fit(self, file, ytitle, logarithmic, fit_window=None, spectral=False):
-        """Draw supplied fit values in contiguous runs. For TA, both panels share the fitted time window."""
+    def _given_fit(self, file, ytitle, logarithmic, fit_window=None, spectral=False, time_axis=None):
+        """Draw supplied fit values in contiguous runs. For TA, both panels share the fitted time window.
+        time_axis: None (chosen from the data), "linear", "log" (points at t <= 0 not shown) or "linlog"
+        (linear up to the 2 ps split, logarithmic after it, when the data cross the split)."""
         header, data = read_csv(Path(file))
         finite = math.isfinite
         self._import(Path(file))  # Keep the complete physical-time table in the Origin project.
@@ -1060,8 +1106,23 @@ class Figure:
         lo, hi = min(t), max(t)
         split_at = 0.002 if "(ns)" in header[0] else 2.0
         # A long cross-zero trace needs room for its rising edge as well as late-time dynamics.
-        split = not spectral and not logarithmic and -5 * split_at <= lo <= 0 and hi >= 20 * split_at
-        if split:
+        mode = None if spectral else time_axis
+        positive = [x for x in t if x > 0]
+        if mode == "log" and (not positive or max(positive) <= min(positive)):
+            mode = None
+        if mode == "linlog" and not lo < split_at < hi:
+            mode = None
+        if mode is None:
+            split = not spectral and not logarithmic and -5 * split_at <= lo <= 0 and hi >= 20 * split_at
+        else:
+            split = mode == "linlog"
+        if mode == "log":
+            plo, phi = min(positive), max(positive)
+            axes = [(Axis(plo / (phi / plo) ** 0.012, phi * (phi / plo) ** 0.012, log=True), None)]
+        elif mode == "linear":
+            pad = (hi - lo) * 0.008
+            axes = [(Axis(lo - pad, hi + pad), nice_step(hi - lo + 2 * pad, 5))]
+        elif split:
             axes = [(Axis(lo - 0.02 * (split_at - lo), split_at), nice_step(split_at - lo, 3)),
                     (Axis(split_at, hi * (hi / split_at) ** 0.018, log=True), None)]
         elif not spectral and not logarithmic and lo > 0 and hi / lo >= 10:
@@ -1145,13 +1206,14 @@ class Figure:
 
     @_preset
     def decay_residuals(self, file: Path, func="ExpDec2", tail_from_peak=0.3, t_max=None,
-                        xtitle=None, ytitle="Counts", time_unit="ns", tail_from_peak_ns=None, fit_from=None):
+                        xtitle=None, ytitle="Counts", time_unit="ns", tail_from_peak_ns=None, fit_from=None,
+                        time_axis=None):
         """TCSPC / Kerr decay on a log count axis with IRF, tail fit, and weighted residuals below.
         Times are in `time_unit` (ns for TCSPC, ps for Kerr-gated data): the x title (default "Time (<unit>)"),
         the tau labels and `tail_from_peak` (fit start after the peak) all use it. `tail_from_peak_ns` is the
         old name of `tail_from_peak`."""
         if fit_from == "columns":
-            return self._given_fit(file, ytitle, logarithmic=True)
+            return self._given_fit(file, ytitle, logarithmic=True, time_axis=time_axis)
         cell = self._cell()
         gm, gr = self._new_graph_name() + "M", self._new_graph_name() + "R"
         header, data = read_csv(Path(file))
